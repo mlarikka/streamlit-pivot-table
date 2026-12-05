@@ -276,6 +276,14 @@ export interface PivotConfigV1 {
    */
   member_groups?: MemberGroup[];
   /**
+   * Named dimension hierarchies: hierarchy name -> ordered level fields, from
+   * top to bottom (e.g. { Org: ["org_level1", "org_level2", "org_level3"] }).
+   * Defined in Python and read-only in the UI. `rows`/`columns` always hold
+   * the expanded level fields; the UI shows a full, in-order run of a
+   * hierarchy's levels as a single draggable chip. See engine/hierarchies.ts.
+   */
+  hierarchies?: Record<string, string[]>;
+  /**
    * Per-field display-label override. Populated from column_config.label.
    * Display-only: does NOT rewrite canonical field ids in rows/columns/values.
    * Empty or whitespace-only values fall back to the field id via
@@ -491,6 +499,20 @@ export function isValuesOnRows(
   config: Pick<PivotConfigV1, "values_axis">,
 ): boolean {
   return config.values_axis === "rows";
+}
+
+/**
+ * Returns true when rows render as a single indented tree column.
+ * `row_layout="hierarchy"` only takes effect with at least one row field: with
+ * none there is no tree to draw, so the table falls back to the table layout
+ * (otherwise an empty tree cell is rendered before the Total label, shifting
+ * every value one column right). The stored `row_layout` is kept, so adding
+ * row fields back restores the tree.
+ */
+export function isTreeRowLayout(
+  config: Pick<PivotConfigV1, "row_layout" | "rows">,
+): boolean {
+  return config.row_layout === "hierarchy" && config.rows.length > 0;
 }
 
 /** Type guard: is the value a legacy string sort direction? */
@@ -1907,6 +1929,34 @@ export function validatePivotConfigV1(obj: unknown): PivotConfigV1 {
     if (parsedGroups.length > 0) {
       result.member_groups = parsedGroups;
     }
+  }
+
+  // hierarchies: structural validation only; semantic checks (levels exist in
+  // the data, names don't collide with columns) are enforced in Python.
+  if (o.hierarchies !== undefined) {
+    if (
+      typeof o.hierarchies !== "object" ||
+      o.hierarchies === null ||
+      Array.isArray(o.hierarchies)
+    ) {
+      throw new Error("'hierarchies' must be an object");
+    }
+    const parsed: Record<string, string[]> = {};
+    for (const [name, levels] of Object.entries(
+      o.hierarchies as Record<string, unknown>,
+    )) {
+      if (
+        !Array.isArray(levels) ||
+        levels.length < 2 ||
+        levels.some((l) => typeof l !== "string")
+      ) {
+        throw new Error(
+          `'hierarchies[${JSON.stringify(name)}]' must be an array of at least 2 field names`,
+        );
+      }
+      parsed[name] = [...(levels as string[])];
+    }
+    if (Object.keys(parsed).length > 0) result.hierarchies = parsed;
   }
 
   return result;

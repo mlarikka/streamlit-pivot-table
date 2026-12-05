@@ -57,6 +57,7 @@ Returns a `PivotTableResult` dict containing the current `config` state and opti
 | `rows` | `list[str] \| None` | `None` | Column names to use as row dimensions. |
 | `columns` | `list[str] \| None` | `None` | Column names to use as column dimensions. |
 | `values` | `list[str] \| None` | `None` | Column names to aggregate as measures. |
+| `hierarchies` | `dict[str, list[str]] \| None` | `None` | Named dimension hierarchies, e.g. `{"Org": ["org_level1", "org_level2", "org_level3"]}`. A hierarchy name can be used in `rows` or `columns` in place of its levels and appears in the UI as a single draggable field that drills down one node at a time. See [Dimension Hierarchies](#dimension-hierarchies). |
 | `synthetic_measures` | `list[dict] \| None` | `None` | Derived measures computed from source-field sums (for example, ratio of sums). See [Synthetic Measures](#synthetic-measures-v1). |
 | `aggregation` | `str \| dict[str, str]` | `"sum"` | Aggregation setting for raw value fields. A single string applies to every raw measure; a dict enables per-measure aggregation. See [Aggregation Functions](#aggregation-functions). |
 | `auto_date_hierarchy` | `bool` | `True` | Auto-group typed date/datetime fields placed on rows or columns. Default grain is adaptive based on the source data's date range (year for >2 years, quarter for >1 year, month for >2 months, day for shorter ranges). |
@@ -104,7 +105,7 @@ Returns a `PivotTableResult` dict containing the current `config` state and opti
 | `height` | `int \| None` | `None` | **Deprecated.** Kept for backwards compatibility — when provided, it is treated as `max_height`. Use `max_height` in new code. |
 | `max_height` | `int` | `500` | Maximum auto-size height in pixels. Table becomes scrollable when content exceeds this. |
 | `sticky_headers` | `bool` | `True` | Column headers stick to the top of the scroll container. |
-| `row_layout` | `"table" \| "hierarchy"` | `"table"` | Controls how row dimensions are rendered. `"table"` uses separate row-header columns, while `"hierarchy"` renders a single indented tree column with breadcrumb-level controls. Passing `"hierarchy"` with no explicit `show_subtotals` automatically enables subtotals for all grouping levels. See [Row Layout Modes](#row-layout-modes). |
+| `row_layout` | `"table" \| "hierarchy" \| None` | `None` | Controls how row dimensions are rendered. `None` means `"hierarchy"` when a [dimension hierarchy](#dimension-hierarchies) is on `rows`, otherwise `"table"`. `"table"` uses separate row-header columns, while `"hierarchy"` renders a single indented tree column with breadcrumb-level controls. Passing `"hierarchy"` with no explicit `show_subtotals` automatically enables subtotals for all grouping levels. See [Row Layout Modes](#row-layout-modes). |
 | `collapse_row_groups` | `bool` | `False` | Start with all top-level row groups collapsed (same as clicking **Collapse All** in the toolbar). Users can expand interactively; persisted state is restored on reruns as normal. No effect when fewer than 2 row dimensions are present or when collapsible groups do not exist (`show_subtotals=False` and `row_layout` is not `"hierarchy"`). |
 
 #### Interactivity and Callbacks
@@ -501,6 +502,37 @@ Behavior notes:
 - Export parity is preserved. CSV, TSV, clipboard, and XLSX outputs follow the selected row layout, including hierarchy indentation.
 - Execution-mode parity is also preserved. `row_layout` works in both `client_only` and `threshold_hybrid`; the layout mostly affects rendering, not whether hybrid execution is allowed.
 - **Start collapsed:** pass `collapse_row_groups=True` to render the tree with all groups folded on first load. Users can expand interactively, and the toolbar **Expand All** / **Collapse All** buttons work normally. This also applies to `row_layout="table"` with `show_subtotals=True`.
+
+### Dimension Hierarchies
+
+A dimension hierarchy groups several level columns, such as an organization's `org_level1 > org_level2 > org_level3`, under one name. Users place the whole hierarchy with a single chip, then drill down node by node by expanding the parent they're interested in. They don't need to drag each level to Rows separately.
+
+```python
+st_pivot_table(
+    df,
+    key="org",
+    rows=["Org"],                    # the hierarchy name stands in for its levels
+    columns=["Year"],
+    values=["Revenue"],
+    hierarchies={"Org": ["org_level1", "org_level2", "org_level3"]},
+)
+```
+
+How it behaves:
+
+- **One field in the UI.** The hierarchy shows in the toolbar and in the Settings Panel as a single chip with a tree icon, and its tooltip lists the levels. You can drag it between Rows and Columns, remove it, or add it from **Available Fields**. Its levels stay available too, so you can put a single level such as `org_level2` on an axis by itself.
+- **Opens at the top level.** On rows, the table uses the tree layout and starts collapsed. Expanding a node reveals only its direct children. This applies both to hierarchies set from Python and to ones added in the UI. Subtotals are switched on automatically, including when you pass `row_layout="table"`. On columns, column groups start collapsed.
+- **Ragged hierarchies.** In the tree layout, a node whose deeper levels are all empty (`None`, `NaN` or `""`) appears as a leaf without an expand toggle. For example, a "CEO Office" row with no department or team behaves this way. This applies to the hierarchy placed last on `rows`.
+- **No duplicates.** A hierarchy and one of its own levels can't be on the axes at the same time. The UI blocks the drop and explains why. Adding a hierarchy removes any of its levels that were already placed individually. Hierarchies can't be used as filters or values, so filter on a level instead.
+- **Efficient with large data.** The hierarchy's levels are ordinary row or column dimensions, so sorting, filtering, export, drill-down and `threshold_hybrid` server-side pre-aggregation all work unchanged. In `auto` mode the pivot-shape estimate counts the level combinations that actually occur in the data. It does not use the product of each level's distinct values, which for nested levels overestimates the shape by orders of magnitude. Moderate datasets with large hierarchies therefore stay in the faster client-side mode. Datasets of 100,000+ rows that aggregate to far fewer nodes are pre-aggregated in Python, so the browser receives one row per node instead of every raw row.
+- **Validation.** Hierarchy names must not be DataFrame columns, each needs at least 2 distinct level columns, and a column can belong to only one hierarchy. The definitions always come from Python, so a persisted config can't bring back stale ones.
+
+To build a hierarchy from a single path column, split it into level columns first:
+
+```python
+levels = df["org_path"].str.split("/", expand=True)
+df[["org_level1", "org_level2", "org_level3"]] = levels.reindex(columns=range(3))
+```
 
 ### Number Format Patterns
 
@@ -1210,7 +1242,7 @@ Controls how pivot aggregation is performed for large datasets. By default (`"au
 
 | Mode | Value | Description |
 |------|-------|-------------|
-| Auto | `"auto"` | Client-side unless any of three independent thresholds are exceeded (default) |
+| Auto | `"auto"` | Client-side unless any of four independent thresholds are met (default) |
 | Client Only | `"client_only"` | Always send raw rows to the frontend |
 | Threshold Hybrid | `"threshold_hybrid"` | Force server-side pre-aggregation when the config is compatible |
 
@@ -1225,13 +1257,14 @@ st_pivot_table(
 )
 ```
 
-**Auto thresholds (0.5.0+):** In `"auto"` mode, the component evaluates three independent conditions in order and switches to server-side pre-aggregation when any one is met:
+**Auto thresholds (0.5.0+):** In `"auto"` mode, the component evaluates four independent conditions in order and switches to server-side pre-aggregation when any one is met:
 
 1. **Row ceiling** — dataset has ≥ 500,000 rows (regardless of cardinality or payload size)
 2. **Payload size** — estimated Arrow payload is ≥ 50 MB (using shallow `memory_usage`; O(columns) cost)
-3. **Pivot shape** — estimated visible cells > 5,000 or pivot groups > 10,000 after running `nunique()` on dimension columns
+3. **Pivot shape** — estimated visible cells > 5,000 or pivot groups > 10,000 after running `nunique()` on dimension columns (for a [dimension hierarchy](#dimension-hierarchies), the level combinations that actually occur)
+4. **Row reduction** — dataset has ≥ 100,000 rows and aggregates to at least 10× fewer pivot groups. Browser-side aggregation cost grows with the number of rows, so a large dataset is pre-aggregated even when the resulting pivot is small.
 
-Each check produces a machine-readable reason code (`auto:row_ceiling`, `auto:payload`, `auto:pivot_shape`, or `auto:client_only`) that appears in the `executionReason` component metric for debugging. Forced modes return `forced:client_only` or `forced:threshold_hybrid`; incompatible configs (e.g. a field used as both a dimension and a value) return `incompatible:dim_value_overlap`.
+Each check produces a machine-readable reason code (`auto:row_ceiling`, `auto:payload`, `auto:pivot_shape`, `auto:row_reduction`, or `auto:client_only`) that appears in the `executionReason` component metric for debugging. Forced modes return `forced:client_only` or `forced:threshold_hybrid`; incompatible configs (e.g. a field used as both a dimension and a value) return `incompatible:dim_value_overlap`.
 
 **Supported aggregations:** All 10 aggregation types are supported in hybrid mode. `count` and `count_distinct` work on any column type; all other aggregations (`sum`, `avg`, `min`, `max`, `median`, `percentile_90`, `first`, `last`) coerce values to numeric and ignore non-numeric entries, consistent with client-only mode behavior. For non-decomposable aggregations (`avg`, `count_distinct`, `median`, `percentile_90`, `first`, `last`), the server computes correct totals and subtotals via a sidecar payload, ensuring accuracy that client-side re-aggregation alone cannot provide.
 
@@ -1239,6 +1272,23 @@ Each check produces a machine-readable reason code (`auto:row_ceiling`, `auto:pa
 - Synthetic measures (including formulas) evaluate client-side in hybrid mode — source fields are aggregated locally while hybrid pre-computed totals are used for regular fields.
 
 `row_layout` is supported in both execution paths. Switching between `table` and `hierarchy` does not by itself force a fallback out of `threshold_hybrid`.
+
+#### Client-side performance
+
+When rows are aggregated in the browser (`"client_only"`, or `"auto"` below the thresholds above), two optimizations keep large datasets responsive. Neither needs configuration, and neither changes results.
+
+- **Dictionary-encoded string columns.** For DataFrames of 10,000+ rows, string columns with at most one distinct value per two rows (dimensions such as region, department or product) are sent as Arrow dictionary columns, the same encoding pandas `category` columns use. The browser decodes each distinct value once instead of once per row, and the payload is smaller. Your DataFrame is not modified; values, nulls, empty strings and column types are unchanged. Columns that are already `category` are sent as-is.
+- **Subtotals from leaf cells.** Row, column-group and cross subtotals are built from the leaf cells recorded while aggregating, instead of a second pass over every row. Rows are still replayed in their original order, so `first`, `last`, `median` and `percentile_90` subtotals are unaffected.
+
+Measured on the 200,000-row dimension hierarchy demo (`streamlit_hierarchy_demo.py`, 85 org units × 3 years, subtotals on), forced to `"client_only"`:
+
+| | Before | After |
+|---|---|---|
+| Pivot computation | ~1,200 ms | ~640 ms |
+| Render (with subtotals) | ~720–900 ms | ~130 ms |
+| Payload sent to the browser | 24.6 MB | 5.9 MB |
+
+The same table in `"auto"` mode is pre-aggregated on the server by the row-reduction check (about 6 ms computation, 85 ms render). If you force `"client_only"` on very large data, the remaining cost is proportional to the number of rows; filter with `source_filters` or let `"auto"` pre-aggregate.
 
 #### Frontend rendering budget
 
@@ -1292,7 +1342,7 @@ When `interactive=True`, the toolbar displays read-only zone cards showing curre
 
 #### Settings Panel (Staged Commit UX)
 
-The Settings Panel is the primary authoring surface for pivot configuration. Changes are staged locally and only applied when you click **Apply**. Click **Cancel** or press **Escape** to discard.
+The Settings Panel is the primary authoring surface for pivot configuration. Changes are staged locally and only applied when you click **Apply**. Click **Cancel** or press **Escape** to discard. To apply each change as you make it instead, turn on **Auto-apply** (see [below](#auto-apply)).
 
 The panel contains:
 
@@ -1303,6 +1353,33 @@ The panel contains:
 - **Invalid drop feedback** — if you drag a chip onto a zone that cannot accept it (e.g. a non-numeric field into Values), the zone turns red and shows an inline hint explaining why.
 
 External config changes (toolbar DnD, Reset, Swap, config import) while the panel is open will close it and discard uncommitted edits. See [Locked Mode](#locked-mode) for viewer-mode behavior.
+
+#### Docking the Settings Panel beside the table
+
+By default the Settings Panel opens as a popover over the table. Click the **dock** button in the panel header to show it as a sidebar to the right of the table instead, so you can see the table while editing. Click it again to go back to the popover. The choice is remembered per pivot table in the browser's `localStorage`.
+
+A docked panel behaves differently from the popover:
+
+- It stays open when you click elsewhere, press **Escape**, or drag toolbar chips. Close it with the **×** in its header or the toolbar **Settings** button.
+- **Apply** keeps it open, so you can make several rounds of changes in a row.
+- **Cancel** is replaced by **Reset**, which discards your unapplied changes without closing the panel.
+- When the fields it edits (rows, columns, values, filters, totals, layout, …) change from outside — toolbar DnD, Reset, Swap, config import — it re-syncs to the new config instead of closing, which discards unapplied changes. Header-menu filters count as such a change. Sorting and expanding or collapsing groups don't, and leave your unapplied changes alone.
+
+Docking also works in fullscreen mode. It is a frontend-only setting; no Python parameter is needed.
+
+#### Auto-apply
+
+Tick **Auto-apply** in the Settings Panel footer to update the table after every change, without pressing **Apply**. It is off by default, and the choice is remembered per pivot table in the browser's `localStorage`.
+
+With auto-apply on:
+
+- Changes apply about 300 ms after your last edit, so a quick series of edits causes one update (and, in `threshold_hybrid` mode, one server rerun).
+- The panel stays open after each update. **Apply** is hidden, the popover's **Cancel** becomes **Close**, and the docked panel has no **Reset**, since there is nothing pending to discard.
+- When the fields it edits change from outside, the panel re-syncs to the new config instead of closing, like a docked panel. It keeps your field search.
+- A synthetic measure is applied when you add it, not while you're editing it.
+- Turning auto-apply on applies any changes you've already made.
+
+Like docking, it is a frontend-only setting; no Python parameter is needed.
 
 ### Field Search
 
